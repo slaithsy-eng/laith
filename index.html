@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tapeline</title>
+<style>
+:root{--bg:#0e1513;--panel:#151f1c;--line:#26352f;--ink:#e8efe9;--dim:#8a9d94;--up:#3fd0a4;--down:#ff7a59;--mark:#f2c14e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "IBM Plex Sans",system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 20px;border-bottom:2px solid var(--mark)}
+h1{font-size:18px;margin:0 12px 0 0;letter-spacing:.18em;text-transform:uppercase}
+h2{font-size:12px;margin:0 0 10px;color:var(--mark);text-transform:uppercase;letter-spacing:.12em}
+button{background:none;border:1px solid var(--line);color:var(--dim);padding:5px 12px;cursor:pointer;font:inherit}
+button.on{background:var(--mark);border-color:var(--mark);color:#111}
+button:focus-visible,a:focus-visible{outline:2px solid var(--ink)}
+.group{display:flex}
+#status{margin-left:auto;color:var(--dim)}
+main{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;padding:14px 20px}
+section{background:var(--panel);border:1px solid var(--line);padding:14px;min-width:0}
+.w3{grid-column:span 3}.w4{grid-column:span 4}.w8{grid-column:span 8}.w12{grid-column:span 12}
+@media(max-width:900px){.w3,.w4,.w8{grid-column:span 12}}
+.num,td.r{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+#call{font-size:52px;font-weight:700;line-height:1;margin:4px 0}
+.up{color:var(--up)}.down{color:var(--down)}.flat{color:var(--mark)}.dim{color:var(--dim)}
+table{width:100%;border-collapse:collapse}
+td{padding:5px 0;border-bottom:1px solid var(--line);vertical-align:top}
+td.r{text-align:right;padding-left:10px}
+canvas{width:100%;display:block}
+a{color:var(--ink);text-decoration:none}
+a:hover{color:var(--mark)}
+#errors{color:var(--down);padding:0 20px 16px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+	<h1>Tapeline</h1>
+	<div class="group" id="markets"></div>
+	<div class="group" id="expiries"></div>
+	<button id="pine">Copy TradingView script</button>
+	<span id="status">Loading…</span>
+</header>
+<main>
+	<section class="w4"><h2>Bias</h2><div id="call">–</div><div id="conviction" class="dim"></div><p id="flips"></p></section>
+	<section class="w4"><h2>Why</h2><table id="factors"></table></section>
+	<section class="w4"><h2>Sessions</h2><table id="sessions"></table></section>
+	<section class="w8"><h2>Price and levels</h2><canvas id="chart" height="380"></canvas></section>
+	<section class="w4"><h2>Dealer gamma</h2><div id="regime"></div><table id="levels"></table></section>
+	<section class="w8"><h2>Strike chart</h2><div class="group" id="metrics"></div><canvas id="strikes" height="460"></canvas></section>
+	<section class="w4"><h2>US releases this week</h2><table id="calendar"></table></section>
+	<section class="w12"><h2>News</h2><table id="news"></table></section>
+</main>
+<div id="errors"></div>
+<script>
+const $ = id => document.getElementById(id)
+const state = {market: "NQ", expiry: "0dte", metric: "gamma", data: null}
+const SESSIONS = [
+	{name: "Asia", zone: "Asia/Tokyo", open: 540, close: 900},
+	{name: "London", zone: "Europe/London", open: 480, close: 990},
+	{name: "New York", zone: "America/New_York", open: 570, close: 960},
+]
+
+const fmt = (v, d = 2) => v == null ? "–" : v.toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d})
+const short = v => Intl.NumberFormat("en", {notation: "compact", maximumFractionDigits: 1}).format(v)
+const tone = v => v > 0 ? "up" : v < 0 ? "down" : "flat"
+const css = name => getComputedStyle(document.documentElement).getPropertyValue("--" + name)
+
+function cell(row, text, cls) {
+	const td = row.insertCell()
+	td.textContent = text
+	if (cls) td.className = cls
+	return td
+}
+
+function buttons(id, options, key, after) {
+	const box = $(id)
+	box.replaceChildren(...Object.entries(options).map(([value, label]) => {
+		const b = document.createElement("button")
+		b.textContent = label
+		b.className = state[key] === value ? "on" : ""
+		b.onclick = () => { state[key] = value; buttons(id, options, key, after); after() }
+		return b
+	}))
+}
+
+function zoneParts(date, zone) {
+	const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+		timeZone: zone, weekday: "short", year: "numeric", month: "2-digit", day: "2-digit",
+		hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+	}).formatToParts(date).map(p => [p.type, p.value]))
+	return {weekend: parts.weekday === "Sat" || parts.weekday === "Sun",
+		day: `${parts.year}-${parts.month}-${parts.day}`, minute: +parts.hour * 60 + +parts.minute}
+}
+
+// Stepping minute by minute keeps DST and weekends correct without date maths.
+function untilChange(session, now) {
+	const isOpen = t => {
+		const p = zoneParts(t, session.zone)
+		return !p.weekend && p.minute >= session.open && p.minute < session.close
+	}
+	const open = isOpen(now)
+	let step = 0
+	while (step < 6000 && isOpen(new Date(+now + step * 60000)) === open) step++
+	const d = Math.floor(step / 1440), h = Math.floor(step % 1440 / 60), m = step % 60
+	return {open, text: `${d ? d + "d " : ""}${h}h ${m}m`}
+}
+
+// Move of the most recent run of this session found in the loaded candles.
+function sessionMove(session, candles) {
+	const rows = candles.map(c => ({c, p: zoneParts(new Date(c[0] * 1000), session.zone)}))
+		.filter(r => !r.p.weekend && r.p.minute >= session.open && r.p.minute < session.close)
+	if (!rows.length) return null
+	const last = rows.filter(r => r.p.day === rows.at(-1).p.day)
+	return (last.at(-1).c[4] / last[0].c[1] - 1) * 100
+}
+
+function renderSessions() {
+	const table = $("sessions")
+	table.replaceChildren()
+	for (const s of SESSIONS) {
+		const row = table.insertRow()
+		const next = untilChange(s, new Date())
+		const move = sessionMove(s, state.data?.candles ?? [])
+		cell(row, s.name)
+		cell(row, `${next.open ? "closes" : "opens"} in ${next.text}`, next.open ? "up" : "dim")
+		cell(row, move == null ? "–" : `${move > 0 ? "+" : ""}${fmt(move)}%`, "r " + tone(move))
+	}
+}
+
+function levelList() {
+	const {gex, scale} = state.data
+	if (!gex) return []
+	const k = scale ?? 1
+	return [["Call wall", gex.callWall, "up"], ["Call wall 2", gex.callWall2, "up"], ["Gamma flip", gex.flip, "mark"],
+		["Put wall", gex.putWall, "down"], ["Put wall 2", gex.putWall2, "down"]]
+		.filter(l => l[1] != null).map(([name, v, color]) => ({name, value: v * k, color}))
+}
+
+function setup(canvas) {
+	const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = +canvas.dataset.h || (canvas.dataset.h = canvas.height, +canvas.dataset.h)
+	canvas.width = w * ratio
+	canvas.height = h * ratio
+	canvas.style.height = h + "px"
+	const g = canvas.getContext("2d")
+	g.scale(ratio, ratio)
+	g.font = "11px ui-monospace,monospace"
+	return {g, w, h}
+}
+
+function drawChart() {
+	const {g, w, h} = setup($("chart"))
+	const bars = (state.data.candles ?? []).slice(-288)
+	if (!bars.length) return g.fillText("No price data", 10, 20)
+	let lo = Math.min(...bars.map(b => b[3])), hi = Math.max(...bars.map(b => b[2]))
+	const span = hi - lo || 1
+	// Far-off levels are left out so they cannot flatten the candles.
+	const shown = levelList().filter(l => l.value > lo - span && l.value < hi + span)
+	lo = Math.min(lo, ...shown.map(l => l.value)) - span * .05
+	hi = Math.max(hi, ...shown.map(l => l.value)) + span * .05
+	const y = v => h - 8 - (v - lo) / (hi - lo) * (h - 16)
+	const step = (w - 80) / bars.length
+	bars.forEach(([, o, high, low, c], i) => {
+		g.strokeStyle = g.fillStyle = css(c >= o ? "up" : "down")
+		const x = i * step + step / 2
+		g.beginPath(); g.moveTo(x, y(high)); g.lineTo(x, y(low)); g.stroke()
+		g.fillRect(x - step * .35, y(Math.max(o, c)), Math.max(1, step * .7), Math.max(1, Math.abs(y(o) - y(c))))
+	})
+	for (const l of shown) {
+		g.strokeStyle = g.fillStyle = css(l.color)
+		g.setLineDash([5, 4])
+		g.beginPath(); g.moveTo(0, y(l.value)); g.lineTo(w - 76, y(l.value)); g.stroke()
+		g.setLineDash([])
+		g.fillText(l.name, 4, y(l.value) - 3)
+		g.fillText(fmt(l.value), w - 70, y(l.value) + 4)
+	}
+	g.fillStyle = css("ink")
+	g.fillText("▶ " + fmt(bars.at(-1)[4]), w - 72, y(bars.at(-1)[4]) - 8)
+}
+
+function drawStrikes() {
+	const {g, w, h} = setup($("strikes"))
+	const gex = state.data.gex
+	if (!gex) return g.fillText("No options data", 10, 20)
+	const near = [...gex.strikes].sort((a, b) => Math.abs(a.strike - gex.spot) - Math.abs(b.strike - gex.spot))
+		.slice(0, 40).sort((a, b) => b.strike - a.strike)
+	const max = Math.max(...near.map(s => Math.abs(s[state.metric]))) || 1
+	const row = (h - 24) / near.length, mid = (w + 50) / 2, half = (w - 50) / 2 - 46
+	near.forEach((s, i) => {
+		const v = s[state.metric], len = v / max * half, top = i * row + 4
+		g.fillStyle = css("dim")
+		g.fillText(fmt(s.strike * (state.data.scale ?? 1), 0), 0, top + row * .75)
+		g.fillStyle = css(v >= 0 ? "up" : "down")
+		g.fillRect(mid, top + 1, len, Math.max(1, row - 2))
+		if (Math.abs(v) === max) g.fillText(short(v), mid + len + (v >= 0 ? 4 : -42), top + row * .75)
+	})
+	g.strokeStyle = css("line")
+	g.beginPath(); g.moveTo(mid, 0); g.lineTo(mid, h - 20); g.stroke()
+	g.fillStyle = css("dim")
+	g.fillText(`Expiry: ${gex.expiries.join(", ")}`, 0, h - 4)
+}
+
+function render() {
+	const d = state.data
+	const bias = d.bias
+	if (bias) {
+		$("call").textContent = bias.call
+		$("call").className = tone(bias.call === "Bullish" ? 1 : bias.call === "Bearish" ? -1 : 0)
+		$("conviction").textContent = `${bias.conviction} conviction · score ${bias.score > 0 ? "+" : ""}${bias.score} of ${bias.factors.length}`
+		$("factors").replaceChildren()
+		for (const f of bias.factors) {
+			const row = $("factors").insertRow()
+			cell(row, f.name)
+			cell(row, f.detail, "dim")
+			cell(row, f.score > 0 ? "▲" : f.score < 0 ? "▼" : "■", "r " + tone(f.score))
+		}
+	}
+
+	$("levels").replaceChildren()
+	for (const l of levelList()) {
+		const row = $("levels").insertRow()
+		cell(row, l.name, l.color === "mark" ? "flat" : l.color)
+		cell(row, fmt(l.value), "r")
+	}
+
+	const gex = d.gex, k = d.scale ?? 1
+	if (gex) {
+		const positive = gex.net >= 0
+		$("regime").textContent = `${positive ? "Positive" : "Negative"} gamma (${short(gex.net)} per 1%). ` +
+			(positive ? "Hedging leans against moves: expect mean reversion at the walls." : "Hedging leans with moves: breaks can extend.")
+		$("flips").textContent = gex.flip ? `Flips on: a sustained ${gex.spot > gex.flip ? "break below" : "reclaim of"} ${fmt(gex.flip * k)}.` : ""
+	} else {
+		$("regime").textContent = "Options data unavailable."
+		$("flips").textContent = ""
+	}
+
+	$("calendar").replaceChildren()
+	for (const e of d.calendar ?? []) {
+		const row = $("calendar").insertRow()
+		cell(row, new Date(e.date).toLocaleString(undefined, {weekday: "short", hour: "2-digit", minute: "2-digit"}), "dim")
+		cell(row, e.title, e.impact === "High" ? "down" : "")
+		cell(row, e.forecast || "", "r")
+	}
+	if (!d.calendar?.length) cell($("calendar").insertRow(), "No major US releases listed.", "dim")
+
+	$("news").replaceChildren()
+	for (const n of d.news ?? []) {
+		const row = $("news").insertRow()
+		const a = document.createElement("a")
+		a.textContent = n.title
+		if (/^https?:/.test(n.link)) a.href = n.link
+		a.target = "_blank"
+		a.rel = "noopener"
+		cell(row, "").append(a)
+		cell(row, new Date(n.date).toLocaleString(), "r dim")
+	}
+
+	$("errors").textContent = [...d.errors, ...(bias?.errors ?? [])].join("  |  ")
+	renderSessions()
+	drawChart()
+	drawStrikes()
+}
+
+let request = 0
+async function load() {
+	const id = ++request
+	$("status").textContent = "Loading…"
+	try {
+		const response = await fetch(`/api/snapshot?market=${state.market}&expiry=${state.expiry}`)
+		const data = await response.json()
+		if (id !== request) return
+		state.data = data
+		render()
+		$("status").textContent = `Updated ${new Date().toLocaleTimeString()} · options ~15 min delayed`
+	} catch {
+		$("status").textContent = "Data function not reachable. Try reloading."
+	}
+}
+
+$("pine").onclick = async () => {
+	const lines = state.data ? levelList() : []
+	if (!lines.length) return
+	const colors = {up: "color.teal", down: "color.red", mark: "color.orange"}
+	const script = [`//@version=6`, `indicator("Tapeline ${state.market} levels", overlay=true)`,
+		...lines.map(l => `hline(${l.value.toFixed(2)}, "${l.name}", color=${colors[l.color]})`)].join("\n")
+	await navigator.clipboard.writeText(script)
+	$("pine").textContent = "Copied"
+	setTimeout(() => $("pine").textContent = "Copy TradingView script", 1500)
+}
+
+buttons("markets", {NQ: "NQ", ES: "ES", QQQ: "QQQ", SPX: "SPX"}, "market", load)
+buttons("expiries", {"0dte": "Nearest", next: "Next", week: "This week"}, "expiry", load)
+buttons("metrics", {gamma: "Gamma", vanna: "Vanna", charm: "Charm", delta: "Delta", theta: "Theta", oi: "Open interest"},
+	"metric", () => state.data && drawStrikes())
+addEventListener("resize", () => state.data && render())
+setInterval(load, 60000)
+setInterval(renderSessions, 30000)
+load()
+</script>
+</body>
+</html>
