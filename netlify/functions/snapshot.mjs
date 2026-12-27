@@ -224,6 +224,7 @@ export default async request => {
 		attempt("gex", () => levels(market.chain, params.get("expiry") ?? "0dte")),
 		attempt("scale", () => ratio(market)),
 		attempt("calendar", calendar),
+		attempt("spy", () => ratio({price: market.price, proxy: "SPY"})),
 		attempt("news", () => news(market.proxy)),
 	])
 	await attempt("bias", () => bias(market, out.gex, out.scale ?? 1))
