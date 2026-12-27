@@ -2,10 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#08080a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Tapeline</title>
 <style>
-:root{--bg:#0e1513;--panel:#151f1c;--line:#26352f;--ink:#e8efe9;--dim:#8a9d94;--up:#3fd0a4;--down:#ff7a59;--mark:#f2c14e}
+:root{--bg:#08080a;--panel:#161618;--line:#27272b;--ink:#f4f4f5;--dim:#8b8b93;--up:#3fd07f;--down:#f0556b;--mark:#7aa7ff;--bar:#9b8cf5;--red:#ff5a5a;--green:#46c46a;--orange:#ff9f2e;--purple:#b57bff;--blue:#4c9bff;--gray:#9aa0a8}
+textarea{width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:8px;font:12px ui-monospace,monospace}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "IBM Plex Sans",system-ui,sans-serif}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 20px;border-bottom:2px solid var(--mark)}
@@ -30,6 +34,27 @@ canvas{width:100%;display:block}
 a{color:var(--ink);text-decoration:none}
 a:hover{color:var(--mark)}
 #errors{color:var(--down);padding:0 20px 16px;font-size:12px}
+section{border-radius:16px}
+button{border-radius:999px}
+.group{gap:4px}
+textarea{border-radius:10px;font-size:16px}
+header{border-bottom:1px solid var(--line)}
+h2{color:var(--dim)}
+nav{display:none}
+@media(max-width:700px){
+	body{padding-bottom:calc(72px + env(safe-area-inset-bottom));font-size:15px}
+	header{padding:10px 12px;gap:8px}
+	h1{width:100%;margin:0}
+	#status{margin:0;width:100%;font-size:12px}
+	button{padding:8px 12px}
+	.group{max-width:100%;overflow-x:auto;white-space:nowrap}
+	main{padding:10px;gap:10px}
+	main[data-tab=today] section:not([data-page=today]),main[data-tab=levels] section:not([data-page=levels]),
+	main[data-tab=chart] section:not([data-page=chart]),main[data-tab=news] section:not([data-page=news]){display:none}
+	#news td{display:block;border:0;text-align:left;padding:2px 0}
+	nav{display:flex;position:fixed;left:0;right:0;bottom:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));gap:6px;background:var(--panel);border-top:1px solid var(--line)}
+	nav button{flex:1;border:0;padding:12px 0}
+}
 </style>
 </head>
 <body>
@@ -40,20 +65,21 @@ a:hover{color:var(--mark)}
 	<button id="pine">Copy TradingView script</button>
 	<span id="status">Loading…</span>
 </header>
-<main>
-	<section class="w4"><h2>Bias</h2><div id="call">–</div><div id="conviction" class="dim"></div><p id="flips"></p></section>
-	<section class="w4"><h2>Why</h2><table id="factors"></table></section>
-	<section class="w4"><h2>Sessions</h2><table id="sessions"></table></section>
-	<section class="w8"><h2>Price and levels</h2><canvas id="chart" height="380"></canvas></section>
-	<section class="w4"><h2>Dealer gamma</h2><div id="regime"></div><table id="levels"></table></section>
-	<section class="w8"><h2>Strike chart</h2><div class="group" id="metrics"></div><canvas id="strikes" height="460"></canvas></section>
-	<section class="w4"><h2>US releases this week</h2><table id="calendar"></table></section>
-	<section class="w12"><h2>News</h2><table id="news"></table></section>
+<main data-tab="today">
+	<section data-page="today" class="w4"><h2>Bias</h2><div id="call">–</div><div id="conviction" class="dim"></div><p id="flips"></p></section>
+	<section data-page="today" class="w4"><h2>Why</h2><table id="factors"></table></section>
+	<section data-page="today" class="w4"><h2>Sessions</h2><table id="sessions"></table></section>
+	<section data-page="chart" class="w8"><h2>Price and levels</h2><canvas id="chart" height="380"></canvas></section>
+	<section data-page="levels" class="w4"><h2>Dealer gamma</h2><div id="regime"></div><p id="source" class="dim"></p><table id="levels"></table><p class="dim">Paste SPY levels (used on ES and SPX). Empty the box to use calculated ones.</p><textarea id="paste" rows="3"></textarea></section>
+	<section data-page="levels" class="w8"><h2>Strike chart</h2><div class="group" id="metrics"></div><canvas id="strikes" height="460"></canvas></section>
+	<section data-page="news" class="w4"><h2>US releases this week</h2><table id="calendar"></table></section>
+	<section data-page="news" class="w12"><h2>News</h2><table id="news"></table></section>
 </main>
 <div id="errors"></div>
+<nav id="tabs"></nav>
 <script>
 const $ = id => document.getElementById(id)
-const state = {market: "NQ", expiry: "0dte", metric: "gamma", data: null}
+const state = {tab: "today", market: "ES", expiry: "0dte", metric: "gamma", data: null}
 const SESSIONS = [
 	{name: "Asia", zone: "Asia/Tokyo", open: 540, close: 900},
 	{name: "London", zone: "Europe/London", open: 480, close: 990},
@@ -127,7 +153,25 @@ function renderSessions() {
 	}
 }
 
+const KEYS = {CW: ["Call wall", "red"], PW: ["Put wall", "green"], GF: ["Gamma flip", "orange"],
+	MP: ["Max pain", "purple"], VT: ["Vol trigger", "blue"], SPOT: ["Spot", "gray"]}
+const DEFAULT_PASTE = "CW=755.00,PW=753.00,GF=755.00,MP=737.00,VT=753.79,SPOT=754.60"
+
+function pastedList() {
+	const {spy, market} = state.data
+	if (!spy || !["ES", "SPX"].includes(market)) return []
+	return $("paste").value.split(/[,\n]/).flatMap(entry => {
+		const [key = "", raw = ""] = entry.split("=").map(x => x.trim())
+		const value = Number(raw)
+		if (!key || !raw || !Number.isFinite(value)) return []
+		const [name, color] = KEYS[key.toUpperCase()] ?? [key.replace(/[^\w ]/g, ""), "up"]
+		return [{name, value: value * spy, color}]
+	})
+}
+
 function levelList() {
+	const pasted = pastedList()
+	if (pasted.length) return pasted
 	const {gex, scale} = state.data
 	if (!gex) return []
 	const k = scale ?? 1
@@ -189,7 +233,7 @@ function drawStrikes() {
 		const v = s[state.metric], len = v / max * half, top = i * row + 4
 		g.fillStyle = css("dim")
 		g.fillText(fmt(s.strike * (state.data.scale ?? 1), 0), 0, top + row * .75)
-		g.fillStyle = css(v >= 0 ? "up" : "down")
+		g.fillStyle = css(v >= 0 ? "bar" : "down")
 		g.fillRect(mid, top + 1, len, Math.max(1, row - 2))
 		if (Math.abs(v) === max) g.fillText(short(v), mid + len + (v >= 0 ? 4 : -42), top + row * .75)
 	})
@@ -218,9 +262,11 @@ function render() {
 	$("levels").replaceChildren()
 	for (const l of levelList()) {
 		const row = $("levels").insertRow()
-		cell(row, l.name, l.color === "mark" ? "flat" : l.color)
+		cell(row, l.name).style.color = css(l.color)
 		cell(row, fmt(l.value), "r")
 	}
+
+	$("source").textContent = pastedList().length ? "Showing your pasted SPY levels, converted to this market. They do not update." : "Showing calculated levels."
 
 	const gex = d.gex, k = d.scale ?? 1
 	if (gex) {
@@ -279,7 +325,8 @@ async function load() {
 $("pine").onclick = async () => {
 	const lines = state.data ? levelList() : []
 	if (!lines.length) return
-	const colors = {up: "color.teal", down: "color.red", mark: "color.orange"}
+	const colors = {up: "color.teal", down: "color.red", mark: "color.orange", red: "color.red",
+		green: "color.green", orange: "color.orange", purple: "color.purple", blue: "color.blue", gray: "color.gray"}
 	const script = [`//@version=6`, `indicator("Tapeline ${state.market} levels", overlay=true)`,
 		...lines.map(l => `hline(${l.value.toFixed(2)}, "${l.name}", color=${colors[l.color]})`)].join("\n")
 	await navigator.clipboard.writeText(script)
@@ -287,6 +334,18 @@ $("pine").onclick = async () => {
 	setTimeout(() => $("pine").textContent = "Copy TradingView script", 1500)
 }
 
+try { $("paste").value = localStorage.getItem("levels") ?? DEFAULT_PASTE } catch { $("paste").value = DEFAULT_PASTE }
+$("paste").onchange = () => {
+	try { localStorage.setItem("levels", $("paste").value) } catch {}
+	if (state.data) render()
+}
+
+buttons("tabs", {today: "Today", levels: "Levels", chart: "Chart", news: "News"}, "tab", () => {
+	document.querySelector("main").dataset.tab = state.tab
+	scrollTo(0, 0)
+	// Canvases have no width while hidden, so redraw once visible.
+	if (state.data) render()
+})
 buttons("markets", {NQ: "NQ", ES: "ES", QQQ: "QQQ", SPX: "SPX"}, "market", load)
 buttons("expiries", {"0dte": "Nearest", next: "Next", week: "This week"}, "expiry", load)
 buttons("metrics", {gamma: "Gamma", vanna: "Vanna", charm: "Charm", delta: "Delta", theta: "Theta", oi: "Open interest"},
