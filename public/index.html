@@ -70,7 +70,7 @@ nav{display:none}
 	<section data-page="today" class="w4"><h2>Why</h2><table id="factors"></table></section>
 	<section data-page="today" class="w4"><h2>Sessions</h2><table id="sessions"></table></section>
 	<section data-page="chart" class="w8"><h2>Price and levels</h2><canvas id="chart" height="380"></canvas></section>
-	<section data-page="levels" class="w4"><h2>Dealer gamma</h2><div id="regime"></div><p id="source" class="dim"></p><table id="levels"></table><p class="dim">Paste SPY levels (used on ES and SPX). Empty the box to use calculated ones.</p><textarea id="paste" rows="3"></textarea></section>
+	<section data-page="levels" class="w4"><h2>Dealer gamma</h2><div id="regime"></div><p id="source" class="dim"></p><table id="levels"></table><p class="dim"><span id="hint"></span> Empty the box to use calculated ones.</p><textarea id="paste" rows="3"></textarea></section>
 	<section data-page="levels" class="w8"><h2>Strike chart</h2><div class="group" id="metrics"></div><canvas id="strikes" height="460"></canvas></section>
 	<section data-page="news" class="w4"><h2>US releases this week</h2><table id="calendar"></table></section>
 	<section data-page="news" class="w12"><h2>News</h2><table id="news"></table></section>
@@ -157,15 +157,28 @@ const KEYS = {CW: ["Call wall", "red"], PW: ["Put wall", "green"], GF: ["Gamma f
 	MP: ["Max pain", "purple"], VT: ["Vol trigger", "blue"], SPOT: ["Spot", "gray"]}
 const DEFAULT_PASTE = "CW=755.00,PW=753.00,GF=755.00,MP=737.00,VT=753.79,SPOT=754.60"
 
+// SPY levels serve ES and SPX; QQQ levels serve NQ and QQQ.
+const family = market => ["ES", "SPX"].includes(market) ? "SPY" : "QQQ"
+
+function loadPaste() {
+	const etf = family(state.market)
+	const fallback = etf === "SPY" ? DEFAULT_PASTE : ""
+	// The unsuffixed key is where earlier SPY levels were saved.
+	try { $("paste").value = localStorage.getItem("levels" + etf) ?? (etf === "SPY" ? localStorage.getItem("levels") : null) ?? fallback } catch { $("paste").value = fallback }
+	$("paste").placeholder = "CW=0,PW=0,GF=0"
+	$("hint").textContent = `Paste ${etf} levels (used on ${etf === "SPY" ? "ES and SPX" : "NQ and QQQ"}).`
+}
+
 function pastedList() {
-	const {spy, market} = state.data
-	if (!spy || !["ES", "SPX"].includes(market)) return []
+	const {market} = state.data
+	const ratio = family(market) === "SPY" ? state.data.spy : state.data.scale
+	if (!ratio || family(market) !== family(state.market)) return []
 	return $("paste").value.split(/[,\n]/).flatMap(entry => {
 		const [key = "", raw = ""] = entry.split("=").map(x => x.trim())
 		const value = Number(raw)
 		if (!key || !raw || !Number.isFinite(value)) return []
 		const [name, color] = KEYS[key.toUpperCase()] ?? [key.replace(/[^\w ]/g, ""), "up"]
-		return [{name, value: value * spy, color}]
+		return [{name, value: value * ratio, color}]
 	})
 }
 
@@ -266,7 +279,7 @@ function render() {
 		cell(row, fmt(l.value), "r")
 	}
 
-	$("source").textContent = pastedList().length ? "Showing your pasted SPY levels, converted to this market. They do not update." : "Showing calculated levels."
+	$("source").textContent = pastedList().length ? `Showing your pasted ${family(d.market)} levels. They do not update.` : "Showing calculated levels."
 
 	const gex = d.gex, k = d.scale ?? 1
 	if (gex) {
@@ -334,9 +347,9 @@ $("pine").onclick = async () => {
 	setTimeout(() => $("pine").textContent = "Copy TradingView script", 1500)
 }
 
-try { $("paste").value = localStorage.getItem("levels") ?? DEFAULT_PASTE } catch { $("paste").value = DEFAULT_PASTE }
+loadPaste()
 $("paste").onchange = () => {
-	try { localStorage.setItem("levels", $("paste").value) } catch {}
+	try { localStorage.setItem("levels" + family(state.market), $("paste").value) } catch {}
 	if (state.data) render()
 }
 
@@ -346,7 +359,7 @@ buttons("tabs", {today: "Today", levels: "Levels", chart: "Chart", news: "News"}
 	// Canvases have no width while hidden, so redraw once visible.
 	if (state.data) render()
 })
-buttons("markets", {NQ: "NQ", ES: "ES", QQQ: "QQQ", SPX: "SPX"}, "market", load)
+buttons("markets", {NQ: "NQ", ES: "ES", QQQ: "QQQ", SPX: "SPX"}, "market", () => { loadPaste(); load() })
 buttons("expiries", {"0dte": "Nearest", next: "Next", week: "This week"}, "expiry", load)
 buttons("metrics", {gamma: "Gamma", vanna: "Vanna", charm: "Charm", delta: "Delta", theta: "Theta", oi: "Open interest"},
 	"metric", () => state.data && drawStrikes())
