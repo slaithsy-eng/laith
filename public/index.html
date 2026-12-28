@@ -158,7 +158,7 @@ const KEYS = {CW: ["Call wall", "red"], PW: ["Put wall", "green"], GF: ["Gamma f
 const DEFAULT_PASTE = "CW=755.00,PW=753.00,GF=755.00,MP=737.00,VT=753.79,SPOT=754.60"
 
 // SPY levels serve ES and SPX; QQQ levels serve NQ and QQQ.
-const family = market => ["ES", "SPX"].includes(market) ? "SPY" : "QQQ"
+const family = market => market === "BTC" ? "BTC" : ["ES", "SPX"].includes(market) ? "SPY" : "QQQ"
 
 function loadPaste() {
 	const etf = family(state.market)
@@ -166,17 +166,17 @@ function loadPaste() {
 	// The unsuffixed key is where earlier SPY levels were saved.
 	try { $("paste").value = localStorage.getItem("levels" + etf) ?? (etf === "SPY" ? localStorage.getItem("levels") : null) ?? fallback } catch { $("paste").value = fallback }
 	$("paste").placeholder = "CW=0,PW=0,GF=0"
-	$("hint").textContent = `Paste ${etf} levels (used on ${etf === "SPY" ? "ES and SPX" : "NQ and QQQ"}).`
+	$("hint").textContent = `Paste ${etf} levels (used on ${{SPY: "ES and SPX", QQQ: "NQ and QQQ", BTC: "BTC/USD"}[etf]}).`
 }
 
 function pastedList() {
 	const {market} = state.data
-	const ratio = family(market) === "SPY" ? state.data.spy : state.data.scale
+	const ratio = family(market) === "BTC" ? 1 : family(market) === "SPY" ? state.data.spy : state.data.scale
 	if (!ratio || family(market) !== family(state.market)) return []
 	return $("paste").value.split(/[,\n]/).flatMap(entry => {
 		const [key = "", raw = ""] = entry.split("=").map(x => x.trim())
 		const value = Number(raw)
-		if (!key || !raw || !Number.isFinite(value)) return []
+		if (!key || !raw || !Number.isFinite(value) || key.toUpperCase() === "SPOT") return []
 		const [name, color] = KEYS[key.toUpperCase()] ?? [key.replace(/[^\w ]/g, ""), "up"]
 		return [{name, value: value * ratio, color}]
 	})
@@ -329,7 +329,7 @@ async function load() {
 		if (id !== request) return
 		state.data = data
 		render()
-		$("status").textContent = `Updated ${new Date().toLocaleTimeString()} · options ~15 min delayed`
+		$("status").textContent = `Updated ${new Date().toLocaleTimeString()} · ${state.market === "BTC" ? "Deribit options" : "options ~15 min delayed"}`
 	} catch {
 		$("status").textContent = "Data function not reachable. Try reloading."
 	}
@@ -359,7 +359,7 @@ buttons("tabs", {today: "Today", levels: "Levels", chart: "Chart", news: "News"}
 	// Canvases have no width while hidden, so redraw once visible.
 	if (state.data) render()
 })
-buttons("markets", {NQ: "NQ", ES: "ES", QQQ: "QQQ", SPX: "SPX"}, "market", () => { loadPaste(); load() })
+buttons("markets", {NQ: "NQ", ES: "ES", QQQ: "QQQ", SPX: "SPX", BTC: "BTC/USD"}, "market", () => { loadPaste(); load() })
 buttons("expiries", {"0dte": "Nearest", next: "Next", week: "This week"}, "expiry", load)
 buttons("metrics", {gamma: "Gamma", vanna: "Vanna", charm: "Charm", delta: "Delta", theta: "Theta", oi: "Open interest"},
 	"metric", () => state.data && drawStrikes())
