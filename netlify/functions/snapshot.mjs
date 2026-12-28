@@ -228,6 +228,23 @@ async function bias(market, gex, scale) {
 	}
 }
 
+const MACRO = [
+	["VIXCLS", "VIX", ""], ["DGS2", "2-year yield", "%"], ["DGS10", "10-year yield", "%"], ["T10Y2Y", "10Y minus 2Y", "%"],
+	["T10YIE", "10-year inflation expectation", "%"], ["BAMLH0A0HYM2", "High-yield spread", "%"],
+	["DTWEXBGS", "Broad dollar index", ""], ["DFF", "Fed funds rate", "%"],
+]
+
+async function macro() {
+	const results = await Promise.allSettled(MACRO.map(([id]) => fred(id)))
+	const rows = results.flatMap((r, i) => {
+		if (r.status !== "fulfilled" || r.value.length < 6) return []
+		const [, name, unit] = MACRO[i]
+		return [{name, unit, value: r.value.at(-1), change: r.value.at(-1) - r.value.at(-6)}]
+	})
+	if (!rows.length) throw new Error("FRED unavailable")
+	return rows
+}
+
 const calendar = async () => (await get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", 3600, JSON.parse))
 	.filter(e => e.country === "USD" && (e.impact === "High" || e.impact === "Medium"))
 
@@ -261,6 +278,7 @@ export default async request => {
 		attempt("gex", () => levels(market.chain, params.get("expiry") ?? "0dte")),
 		attempt("scale", () => ratio(market)),
 		attempt("calendar", calendar),
+		attempt("macro", macro),
 		attempt("spy", () => ratio({price: market.price, proxy: "SPY"})),
 		attempt("news", () => news(market.proxy)),
 	])
