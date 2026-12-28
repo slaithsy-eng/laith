@@ -3,6 +3,7 @@ const MARKETS = {
 	ES: {price: "ES=F", chain: "_SPX", proxy: "^GSPC"},
 	QQQ: {price: "QQQ", chain: "QQQ", proxy: "QQQ"},
 	SPX: {price: "^GSPC", chain: "_SPX", proxy: "^GSPC"},
+	BTC: {price: "BTC-USD", chain: "BTC", proxy: "BTC-USD"},
 }
 const OCC = /^[A-Z]+(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/
 const DAY = 86400000
@@ -56,7 +57,39 @@ function greeks(spot, strike, years, vol) {
 	return [pdf / (spot * root), -pdf * d2 / vol, pdf * d2 / (2 * years)]
 }
 
-async function levels(symbol, expiry) {
+const cdf = x => {
+	const t = 1 / (1 + .2316419 * Math.abs(x))
+	const tail = Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI) * t * (.31938153 + t * (-.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+	return x > 0 ? 1 - tail : tail
+}
+
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+// Deribit publishes IV but no greeks, so they are modelled here. OI is in BTC.
+async function bitcoinChain() {
+	const {result} = await get("https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option", 120, JSON.parse)
+	const now = Date.now()
+	const spot = result[0].estimated_delivery_price
+	const contracts = []
+	for (const item of result) {
+		const m = /^BTC-(\d{1,2})([A-Z]{3})(\d{2})-(\d+)-([CP])$/.exec(item.instrument_name)
+		if (!m || !item.open_interest || !item.mark_iv) continue
+		const date = Date.UTC(2000 + +m[3], MONTHS.indexOf(m[2]), +m[1])
+		const close = date + 8 * 3600000
+		const strike = +m[4], side = m[5]
+		if (close <= now || Math.abs(strike / spot - 1) > .2) continue
+		const vol = item.mark_iv / 100
+		const years = Math.max(close - now, 3600000) / 31536000000
+		const d1 = (Math.log(spot / strike) + .5 * vol * vol * years) / (vol * Math.sqrt(years))
+		const [gamma] = greeks(spot, strike, years, vol)
+		const delta = cdf(d1) - (side === "P" ? 1 : 0)
+		const theta = -spot * Math.exp(-d1 * d1 / 2) / Math.sqrt(2 * Math.PI) * vol / (2 * Math.sqrt(years)) / 365
+		contracts.push({date, close, side, strike, size: item.open_interest, oi: item.open_interest, row: {iv: vol, gamma, delta, theta}})
+	}
+	return {spot, now, contracts}
+}
+
+async function equityChain(symbol) {
 	const {data} = await get(`https://cdn.cboe.com/api/global/delayed_quotes/options/${symbol}.json`, 300, JSON.parse)
 	const spot = +data.current_price
 	const now = easternNow()
@@ -69,8 +102,13 @@ async function levels(symbol, expiry) {
 		const close = date + 16 * 3600000
 		const strike = m[5] / 1000
 		if (close <= now || Math.abs(strike / spot - 1) > .12) continue
-		contracts.push({date, close, side: m[4], strike, row})
+		contracts.push({date, close, side: m[4], strike, row, size: row.open_interest * 100, oi: row.open_interest})
 	}
+	return {spot, now, contracts}
+}
+
+async function levels(symbol, expiry) {
+	const {spot, now, contracts} = await (symbol === "BTC" ? bitcoinChain() : equityChain(symbol))
 	if (!contracts.length) throw new Error("no live contracts in chain")
 
 	const dates = [...new Set(contracts.map(c => c.date))].sort((a, b) => a - b)
@@ -79,10 +117,9 @@ async function levels(symbol, expiry) {
 		: [dates[0]]
 
 	const strikes = new Map(), model = []
-	for (const {date, close, side, strike, row} of contracts) {
+	for (const {date, close, side, strike, row, size, oi} of contracts) {
 		if (!keep.includes(date)) continue
 		const sign = side === "C" ? 1 : -1
-		const size = row.open_interest * 100
 		const vol = row.iv || 0
 		const years = Math.max(close - now, 3600000) / 31536000000
 		if (!strikes.has(strike)) strikes.set(strike, {strike, gamma: 0, vanna: 0, charm: 0, delta: 0, theta: 0, oi: 0})
@@ -90,7 +127,7 @@ async function levels(symbol, expiry) {
 		b.gamma += sign * (row.gamma || 0) * size * spot * spot * .01
 		b.delta += (row.delta || 0) * size * spot
 		b.theta += (row.theta || 0) * size
-		b.oi += sign * row.open_interest
+		b.oi += sign * oi
 		if (vol > 0) {
 			const [, vanna, charm] = greeks(spot, strike, years, vol)
 			b.vanna += sign * vanna * size * spot * .01
