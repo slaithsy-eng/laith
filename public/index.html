@@ -69,12 +69,13 @@ nav{display:none}
 	<section data-page="today" class="w4"><h2>Bias</h2><div id="call">–</div><div id="conviction" class="dim"></div><p id="flips"></p></section>
 	<section data-page="today" class="w4"><h2>Why</h2><table id="factors"></table></section>
 	<section data-page="today" class="w4"><h2>Sessions</h2><table id="sessions"></table></section>
+	<section data-page="today" class="w12"><h2>10-year Treasury yield</h2><div id="tnx" class="num" style="font-size:34px">–</div><div id="tnxnote" class="dim"></div></section>
 	<section data-page="today" class="w12"><h2>Macro (FRED) · change over 5 readings</h2><table id="macro"></table></section>
 	<section data-page="chart" class="w8"><h2>Price and levels</h2><canvas id="chart" height="380"></canvas></section>
 	<section data-page="levels" class="w4"><h2>Dealer gamma</h2><div id="regime"></div><p id="source" class="dim"></p><table id="levels"></table><p class="dim"><span id="hint"></span> Empty the box to use calculated ones.</p><textarea id="paste" rows="3"></textarea></section>
 	<section data-page="levels" class="w8"><h2>Strike chart</h2><div class="group" id="metrics"></div><canvas id="strikes" height="460"></canvas></section>
 	<section data-page="news" class="w4"><h2>US releases this week</h2><table id="calendar"></table></section>
-	<section data-page="news" class="w12"><h2>News</h2><table id="news"></table></section>
+	<section data-page="news" class="w12"><h2>News</h2><button id="score">Score headlines with FinBERT (about 110 MB, use Wi-Fi)</button><p id="mood" class="dim"></p><table id="news"></table></section>
 </main>
 <div id="errors"></div>
 <nav id="tabs"></nav>
@@ -293,6 +294,12 @@ function render() {
 		$("flips").textContent = ""
 	}
 
+	const y = d.tnx
+	$("tnx").textContent = y ? `${fmt(y.value, 3)}%` : "–"
+	$("tnxnote").textContent = !y ? "Unavailable." :
+		(y.change == null ? "" : `${y.change > 0 ? "+" : ""}${fmt(y.change, 1)} bp from the previous session · `) +
+		`as of ${new Date(y.time * 1000).toLocaleString(undefined, {weekday: "short", hour: "2-digit", minute: "2-digit"})}`
+
 	$("macro").replaceChildren()
 	for (const m of d.macro ?? []) {
 		const row = $("macro").insertRow()
@@ -320,13 +327,46 @@ function render() {
 		a.rel = "noopener"
 		cell(row, "").append(a)
 		cell(row, new Date(n.date).toLocaleString(), "r dim")
+		const s = scores.get(n.title)
+		if (s) cell(row, `${s.label} ${Math.round(s.score * 100)}%`, "r " + tone(SIGN[s.label]))
 	}
+	const rated = (d.news ?? []).filter(n => scores.has(n.title)).map(n => SIGN[scores.get(n.title).label])
+	const count = v => rated.filter(x => x === v).length
+	$("mood").textContent = rated.length ? `${count(1)} positive · ${count(0)} neutral · ${count(-1)} negative` : ""
 
 	$("errors").textContent = [...d.errors, ...(bias?.errors ?? [])].join("  |  ")
 	renderSessions()
 	drawChart()
 	drawStrikes()
 }
+
+const SIGN = {positive: 1, neutral: 0, negative: -1}
+const scores = new Map()
+let classifier = null, scoring = false
+
+// The model runs on the device, so nothing is downloaded until asked for.
+async function scoreNews() {
+	if (scoring) return
+	scoring = true
+	const button = $("score")
+	button.textContent = "Loading FinBERT…"
+	try {
+		classifier ??= import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5")
+			.then(lib => lib.pipeline("text-classification", "Xenova/finbert", {dtype: "q8"}))
+		const model = await classifier
+		for (const n of state.data?.news ?? []) {
+			if (!scores.has(n.title)) scores.set(n.title, (await model(n.title))[0])
+		}
+		button.textContent = "FinBERT on"
+		render()
+	} catch (error) {
+		classifier = null
+		button.textContent = "FinBERT failed, tap to retry"
+		$("errors").textContent = `FinBERT: ${error.message}`
+	}
+	scoring = false
+}
+$("score").onclick = scoreNews
 
 let request = 0
 async function load() {
@@ -338,6 +378,7 @@ async function load() {
 		if (id !== request) return
 		state.data = data
 		render()
+		if (classifier) scoreNews()
 		$("status").textContent = `Updated ${new Date().toLocaleTimeString()} · ${state.market === "BTC" ? "Deribit options" : "options ~15 min delayed"}`
 	} catch {
 		$("status").textContent = "Data function not reachable. Try reloading."
