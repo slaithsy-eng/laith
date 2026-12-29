@@ -245,6 +245,15 @@ async function macro() {
 	return rows
 }
 
+// Yahoo's ^TNX quotes the 10-year yield directly, in percent.
+async function tenYear() {
+	const rows = await candles("^TNX", "5m", "5d", 60)
+	const last = rows.at(-1)
+	const day = t => new Date(t * 1000).toLocaleDateString("en-US", {timeZone: "America/New_York"})
+	const previous = rows.filter(r => day(r[0]) !== day(last[0])).at(-1)
+	return {value: last[4], change: previous ? (last[4] - previous[4]) * 100 : null, time: last[0]}
+}
+
 const calendar = async () => (await get("https://nfs.faireconomy.media/ff_calendar_thisweek.json", 3600, JSON.parse))
 	.filter(e => e.country === "USD" && (e.impact === "High" || e.impact === "Medium"))
 
@@ -279,6 +288,7 @@ export default async request => {
 		attempt("scale", () => ratio(market)),
 		attempt("calendar", calendar),
 		attempt("macro", macro),
+		attempt("tnx", tenYear),
 		attempt("spy", () => ratio({price: market.price, proxy: "SPY"})),
 		attempt("news", () => news(market.proxy)),
 	])
